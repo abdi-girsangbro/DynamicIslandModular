@@ -10,7 +10,7 @@
   "peek_duration": 8,
   "auto_collapse": true,
   "autostart_windows": false,
-  "show_lyrics": false,
+  "show_lyrics": true,
   "show_expanded_lyrics": true,
   "lyric_offset_sec": 0.0
 }
