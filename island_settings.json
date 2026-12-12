@@ -1,0 +1,16 @@
+{
+  "position": "center",
+  "opacity": 100,
+  "idle_mode": "empty",
+  "auto_hide_edge": false,
+  "alert_toast": true,
+  "alert_charger": true,
+  "alert_network": true,
+  "alert_devices": true,
+  "peek_duration": 8,
+  "auto_collapse": true,
+  "autostart_windows": false,
+  "show_lyrics": false,
+  "show_expanded_lyrics": true,
+  "lyric_offset_sec": 0.0
+}
