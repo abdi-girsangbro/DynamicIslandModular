@@ -204,12 +204,21 @@ def create_vector_icon(kind: str, color: str = "#ffffff", size: int = 20) -> QIc
         p.drawEllipse(QRectF(8.7, 13.5, 2.6, 2.6))
 
     elif kind == "clock":
-        pen = QPen(c, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        # Ikon jam minimalis (lingkaran + jarum jam & menit)
+        pen = QPen(QColor(color), 1.65)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QRectF(3.2, 3.2, 13.6, 13.6))
-        p.drawLine(10, 6, 10, 10)
-        p.drawLine(10, 10, 13, 12)
+
+        # Lingkaran jam
+        p.drawEllipse(QRectF(2.2, 2.2, 11.6, 11.6))
+        # Jarum jam & menit
+        hands = QPainterPath()
+        hands.moveTo(8.0, 4.6)
+        hands.lineTo(8.0, 8.0)
+        hands.lineTo(10.5, 9.5)
+        p.drawPath(hands)
 
     elif kind == "timer":
         pen = QPen(c, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)

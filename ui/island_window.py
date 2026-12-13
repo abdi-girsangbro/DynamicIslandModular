@@ -122,7 +122,6 @@ class DynamicIsland(QWidget):
         if state != Qt.ApplicationState.ApplicationActive:
             if not self.is_dragging_out and self.settings.get("auto_collapse", True):
                 self.collapse_island()
-            # Segera angkat kembali Z-order ke paling depan setelah aplikasi lain mengambil fokus
             QTimer.singleShot(40, self._force_win32_topmost)
             QTimer.singleShot(250, self._force_win32_topmost)
 
@@ -257,6 +256,7 @@ class DynamicIsland(QWidget):
         self.pill_icon.setVisible(False)
 
         self.pill_font = QFont("Segoe UI Variable", 9, QFont.Weight.DemiBold)
+        self.pill_clock_font = QFont("Segoe UI Variable", 10, QFont.Weight.Bold)
         self.pill_label = QLabel("")
         self.pill_label.setFont(self.pill_font)
         self.pill_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -398,6 +398,8 @@ class DynamicIsland(QWidget):
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self.media_worker.poll_media)
         self.poll_timer.start(500)
+        self.media_worker.poll_media()
+        QTimer.singleShot(250, self.media_worker.poll_media)
 
         self.lyric_timer = QTimer(self)
         self.lyric_timer.timeout.connect(self._tick_lyrics_and_seek)
@@ -413,12 +415,6 @@ class DynamicIsland(QWidget):
         self.watcher = DeviceAndNotifWatcher()
         self.watcher.pill_alert.connect(self._show_pill_alert)
         self.watcher.screenshot_captured.connect(self.shelf_tab.file_list.add_local_path)
-        
-        self.poll_timer = QTimer(self)
-        self.poll_timer.timeout.connect(self.media_worker.poll_media)
-        self.poll_timer.start(500)
-        self.media_worker.poll_media()
-        QTimer.singleShot(250, self.media_worker.poll_media)
 
     # --- EVENT HANDLERS ANTAR-MODUL ---
     def _on_media_source_updated(self, app_id: str):
@@ -630,12 +626,16 @@ class DynamicIsland(QWidget):
             "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
             "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
         ][now.month - 1]
-        return f"{now.strftime('%H:%M')}  •  {hari_id}, {now.day} {bulan_id}"
+        return f"{now.strftime('%H:%M:%S')}  •  {hari_id}, {now.day} {bulan_id} {now.year}"
+
+    @staticmethod
+    def _format_pill_clock_only() -> str:
+        return datetime.datetime.now().strftime("%H:%M")
 
     def _trigger_idle_clock(self):
         self.clock_hide_timer.stop()
         self.is_clock_peeking = True
-        self._sync_pill_content(force_resize=True)
+        self._sync_pill_content(force_resize=False)
         if not self.is_hovered:
             self.clock_hide_timer.start(3000)
 
@@ -645,20 +645,22 @@ class DynamicIsland(QWidget):
             return
         self.is_clock_peeking = False
         if not self.is_expanded and not self.has_media and not self.is_peeking and not self.is_edge_hidden:
-            self._sync_pill_content(force_resize=True)
+            self._sync_pill_content(force_resize=False)
 
     def _refresh_clock_text(self):
         self._force_win32_topmost()
         if self.is_peeking or self.is_edge_hidden:
             return
+        if self.is_expanded:
+            self.pill_label.setText(self._format_clock_label())
+            return
         is_perm_clock = (
-            not self.is_expanded
-            and not self.has_media
+            not self.has_media
             and not self.timer_running
             and self.settings.get("idle_mode", "empty") == "clock"
         )
-        if self.is_expanded or is_perm_clock or (self.is_clock_peeking and not self.has_media and not self.timer_running):
-            self.pill_label.setText(self._format_clock_label())
+        if is_perm_clock or (self.is_clock_peeking and not self.has_media and not self.timer_running):
+            self.pill_label.setText(self._format_pill_clock_only())
 
     # --- NOTIFIKASI POP-UP ---
     def _show_pill_alert(self, category: str, icon_kind: str, text: str, accent_hex: str):
@@ -764,19 +766,21 @@ class DynamicIsland(QWidget):
                 or self.settings.get("idle_mode", "empty") == "clock"
             )
             if show_clock:
-                clock_str = self._format_clock_label()
+                clock_str = self._format_pill_clock_only()
                 self.pill_icon.setPixmap(self.icon_clock.pixmap(14, 14))
                 self.pill_icon.setVisible(True)
+                self.pill_label.setFont(self.pill_clock_font)
                 self.pill_label.setText(clock_str)
-                self.pill_label.setStyleSheet("color: rgba(255, 255, 255, 240);")
+                self.pill_label.setStyleSheet(
+                    "color: #f8fafc; font-weight: 700; letter-spacing: 0.4px;"
+                )
                 self.pill_label.setVisible(True)
-                text_w = fm.horizontalAdvance(clock_str) + 48
-                target_w = max(175, min(245, text_w))
             else:
                 self.pill_icon.setVisible(False)
                 self.pill_label.setVisible(False)
                 self.pill_label.setText("")
-                target_w = self.idle_empty_w
+            # Tetap mempertahankan lebar asli kapsul tanpa melebar saat diarahkan kursor
+            target_w = self.idle_empty_w
 
         else:
             self.pill_icon.setVisible(False)
