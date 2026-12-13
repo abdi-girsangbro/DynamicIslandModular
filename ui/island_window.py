@@ -413,6 +413,12 @@ class DynamicIsland(QWidget):
         self.watcher = DeviceAndNotifWatcher()
         self.watcher.pill_alert.connect(self._show_pill_alert)
         self.watcher.screenshot_captured.connect(self.shelf_tab.file_list.add_local_path)
+        
+        self.poll_timer = QTimer(self)
+        self.poll_timer.timeout.connect(self.media_worker.poll_media)
+        self.poll_timer.start(500)
+        self.media_worker.poll_media()
+        QTimer.singleShot(250, self.media_worker.poll_media)
 
     # --- EVENT HANDLERS ANTAR-MODUL ---
     def _on_media_source_updated(self, app_id: str):

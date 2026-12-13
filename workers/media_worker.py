@@ -109,28 +109,28 @@ class MediaWorker(QObject):
         raw_artist: str,
         duration_sec: float,
     ) -> bool:
-        """Menyaring agar tab Instagram/TikTok/video pendek tidak dianggap sebagai musik."""
+        """Menyaring tab media sosial/video pendek sambil tetap meloloskan musik di latar belakang."""
         t_low = raw_title.strip().lower()
         a_low = raw_artist.strip().lower()
 
         if not t_low:
             return False
 
+        # Blokir tab media sosial eksplisit (Instagram, TikTok, Reels, Shorts, dll.)
         if t_low in _NON_MUSIC_TITLES:
             return False
-        if any(t_low.startswith(prefix + " ") or t_low.endswith(" - " + prefix) for prefix in ("instagram", "tiktok")):
+        if any(
+            t_low.startswith(prefix + " ") or t_low.endswith(" - " + prefix)
+            for prefix in ("instagram", "tiktok")
+        ):
             return False
 
-        is_dedicated = any(k in app_id for k in _DEDICATED_MUSIC_APPS)
-        if is_dedicated:
+        # Aplikasi pemutar musik khusus selalu diizinkan
+        if any(k in app_id for k in _DEDICATED_MUSIC_APPS):
             return True
 
-        if a_low in _UNKNOWN_ARTISTS:
-            if " - " in raw_title and (duration_sec == 0.0 or duration_sec >= 55.0):
-                return True
-            return False
-
-        if 0.0 < duration_sec < 45.0:
+        # Video sangat pendek (< 35 detik) di browser dengan artis kosong dianggap klip/shorts
+        if a_low in _UNKNOWN_ARTISTS and 0.0 < duration_sec < 35.0:
             return False
 
         return True
