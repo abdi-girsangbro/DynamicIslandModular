@@ -7,7 +7,7 @@
   "alert_charger": true,
   "alert_network": true,
   "alert_devices": true,
-  "peek_duration": 8,
+  "peek_duration": 2,
   "auto_collapse": true,
   "autostart_windows": false,
   "show_lyrics": true,

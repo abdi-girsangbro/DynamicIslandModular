@@ -65,6 +65,7 @@ class DynamicIsland(QWidget):
         self.show_pill_lyrics = self.settings.get("show_lyrics", True)
         self.current_title = ""
         self.current_pill_lyric = ""
+        self.media_source_app = ""
 
         self.timer_running = False
         self.timer_rem_sec = 25 * 60
@@ -365,6 +366,7 @@ class DynamicIsland(QWidget):
         self.media_worker.thumbnail_updated.connect(self.media_tab.update_thumbnail)
         self.media_worker.lyrics_updated.connect(self._on_lyrics_updated)
         self.media_worker.timeline_synced.connect(self._on_timeline_synced)
+        self.media_worker.source_updated.connect(self._on_media_source_updated)
 
         self.media_tab.command_requested.connect(self.media_worker.send_command)
 
@@ -388,6 +390,9 @@ class DynamicIsland(QWidget):
         self.watcher.screenshot_captured.connect(self.shelf_tab.file_list.add_local_path)
 
     # --- EVENT HANDLERS ANTAR-MODUL ---
+    def _on_media_source_updated(self, app_id: str):
+        self.media_source_app = app_id
+
     def _on_media_seek_requested(self, ratio: float):
         if self.media_duration > 0:
             target_sec = ratio * self.media_duration
@@ -842,7 +847,12 @@ class DynamicIsland(QWidget):
             return
 
         user_offset = float(self.settings.get("lyric_offset_sec", 0.0))
-        lyric_lookup_sec = current_sec + user_offset + 0.18
+        platform_offset = (
+            0.85
+            if ("applemusic" in self.media_source_app or "apple.music" in self.media_source_app)
+            else 0.42
+        )
+        lyric_lookup_sec = current_sec + user_offset + platform_offset
 
         curr_idx = 0
         for i, (t, _) in enumerate(self.lyrics_data):
