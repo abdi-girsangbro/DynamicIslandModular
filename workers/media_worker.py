@@ -16,8 +16,52 @@ except ImportError:
     HAS_WINRT_MEDIA = False
 
 
+_NON_MUSIC_TITLES = {
+    "instagram",
+    "tiktok",
+    "facebook",
+    "x",
+    "twitter",
+    "threads",
+    "whatsapp",
+    "whatsapp web",
+    "telegram",
+    "telegram web",
+    "reddit",
+    "pinterest",
+    "snapchat",
+    "youtube shorts",
+    "shorts",
+    "reels",
+}
+
+_UNKNOWN_ARTISTS = {
+    "",
+    "unknown",
+    "unknown artist",
+    "artis tidak dikenal",
+    "instagram",
+    "tiktok",
+    "facebook",
+}
+
+_DEDICATED_MUSIC_APPS = (
+    "applemusic",
+    "apple.music",
+    "spotify",
+    "tidal",
+    "deezer",
+    "amazonmusic",
+    "youtubemusic",
+    "foobar2000",
+    "musicbee",
+    "aimp",
+    "vlc",
+)
+
+
 class MediaWorker(QObject):
-    """Worker untuk WinRT Media Session, Album Art, Seek, & LRCLIB Lyrics."""
+    """Worker untuk WinRT Media Session, Album Art, Seek, & LRCLIB Synced Lyrics."""
     media_updated = pyqtSignal(str, str, bool, bool)
     thumbnail_updated = pyqtSignal(bytes)
     lyrics_updated = pyqtSignal(list)
@@ -27,6 +71,7 @@ class MediaWorker(QObject):
     def __init__(self):
         super().__init__()
         self.last_track = ""
+        self.last_track_had_duration = False
         self.last_thumb_bytes = b""
         self.has_valid_thumb = False
         self.thumb_retry_ticks = 0
@@ -34,6 +79,10 @@ class MediaWorker(QObject):
         self.art_req_id = 0
         self.art_cache: dict[str, bytes] = {}
         self.lyrics_cache: dict[str, list] = {}
+
+        # Snapshot sesi musik terakhir agar tidak hilang saat tab Instagram/sosmed menimpa SMTC browser
+        self.active_music_snapshot: dict | None = None
+
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self._run_loop, daemon=True).start()
 
@@ -53,28 +102,148 @@ class MediaWorker(QObject):
         if HAS_WINRT_MEDIA:
             asyncio.run_coroutine_threadsafe(self._seek_media(target_seconds), self.loop)
 
+    @staticmethod
+    def _is_valid_music_session(
+        app_id: str,
+        raw_title: str,
+        raw_artist: str,
+        duration_sec: float,
+    ) -> bool:
+        """Menyaring agar tab Instagram/TikTok/video pendek tidak dianggap sebagai musik."""
+        t_low = raw_title.strip().lower()
+        a_low = raw_artist.strip().lower()
+
+        if not t_low:
+            return False
+
+        if t_low in _NON_MUSIC_TITLES:
+            return False
+        if any(t_low.startswith(prefix + " ") or t_low.endswith(" - " + prefix) for prefix in ("instagram", "tiktok")):
+            return False
+
+        is_dedicated = any(k in app_id for k in _DEDICATED_MUSIC_APPS)
+        if is_dedicated:
+            return True
+
+        if a_low in _UNKNOWN_ARTISTS:
+            if " - " in raw_title and (duration_sec == 0.0 or duration_sec >= 55.0):
+                return True
+            return False
+
+        if 0.0 < duration_sec < 45.0:
+            return False
+
+        return True
+
+    async def _pick_music_session(self, sessions):
+        """Memilih sesi pemutar musik yang sah di antara seluruh sesi SMTC Windows."""
+        if not sessions:
+            return None, None, set()
+
+        current = sessions.get_current_session()
+        all_sessions = []
+        try:
+            all_sessions = list(sessions.get_sessions())
+        except Exception:
+            if current:
+                all_sessions = [current]
+
+        if not all_sessions:
+            return None, None, set()
+
+        ordered = []
+        if current:
+            ordered.append(current)
+        for s in all_sessions:
+            if s not in ordered:
+                ordered.append(s)
+
+        active_app_ids = set()
+        valid_candidates = []
+        for sess in ordered:
+            try:
+                app_id = (getattr(sess, "source_app_user_model_id", "") or "").lower()
+                if app_id:
+                    active_app_ids.add(app_id)
+                info = await sess.try_get_media_properties_async()
+                if not info:
+                    continue
+                raw_title = (info.title or "").strip()
+                raw_artist = (info.artist or "").strip()
+                timeline = sess.get_timeline_properties()
+                dur = max(0.0, timeline.end_time.total_seconds() - timeline.start_time.total_seconds())
+
+                if not self._is_valid_music_session(app_id, raw_title, raw_artist, dur):
+                    continue
+
+                playback = sess.get_playback_info()
+                is_playing = playback.playback_status.value == 4
+                is_dedicated = any(k in app_id for k in _DEDICATED_MUSIC_APPS)
+                is_current = (sess == current)
+
+                prio = (100 if is_playing else 0) + (30 if is_dedicated else 0) + (10 if is_current else 0)
+                valid_candidates.append((prio, sess, info))
+            except Exception:
+                continue
+
+        if not valid_candidates:
+            return None, None, active_app_ids
+
+        valid_candidates.sort(key=lambda x: x[0], reverse=True)
+        _, best_sess, best_info = valid_candidates[0]
+        return best_sess, best_info, active_app_ids
+
+    async def _find_target_session(self, sessions):
+        """Ambil sesi musik aktif, atau fallback ke sesi browser terakhir jika sedang ketimpa tab lain."""
+        target, _, _ = await self._pick_music_session(sessions)
+        if target:
+            return target
+        if self.active_music_snapshot:
+            snap_app = self.active_music_snapshot.get("app_id", "")
+            try:
+                for s in list(sessions.get_sessions()):
+                    if (getattr(s, "source_app_user_model_id", "") or "").lower() == snap_app:
+                        return s
+            except Exception:
+                pass
+        return None
+
     async def _seek_media(self, target_seconds: float):
         try:
             sessions = await MediaManager.request_async()
-            current = sessions.get_current_session()
-            if not current:
+            target = await self._find_target_session(sessions)
+            if not target:
                 return
             ticks = int(max(0.0, target_seconds) * 10_000_000)
-            await current.try_change_playback_position_async(ticks)
+            await target.try_change_playback_position_async(ticks)
+            if self.active_music_snapshot:
+                self.active_music_snapshot["base_pos"] = target_seconds
+                self.active_music_snapshot["sync_ts"] = datetime.datetime.now(datetime.timezone.utc).timestamp()
         except Exception:
             pass
 
     async def _control_media(self, cmd: str):
-        sessions = await MediaManager.request_async()
-        current = sessions.get_current_session()
-        if not current:
-            return
-        if cmd == "play_pause":
-            await current.try_toggle_play_pause_async()
-        elif cmd == "next":
-            await current.try_skip_next_async()
-        elif cmd == "prev":
-            await current.try_skip_previous_async()
+        try:
+            sessions = await MediaManager.request_async()
+            target = await self._find_target_session(sessions)
+            if not target:
+                return
+            if cmd == "play_pause":
+                await target.try_toggle_play_pause_async()
+                if self.active_music_snapshot:
+                    now_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+                    was_playing = self.active_music_snapshot["is_playing"]
+                    if was_playing:
+                        elapsed = max(0.0, now_ts - self.active_music_snapshot["sync_ts"])
+                        self.active_music_snapshot["base_pos"] += elapsed
+                    self.active_music_snapshot["sync_ts"] = now_ts
+                    self.active_music_snapshot["is_playing"] = not was_playing
+            elif cmd == "next":
+                await target.try_skip_next_async()
+            elif cmd == "prev":
+                await target.try_skip_previous_async()
+        except Exception:
+            pass
 
     @staticmethod
     def _is_browser_app_icon(raw_bytes: bytes) -> bool:
@@ -115,24 +284,21 @@ class MediaWorker(QObject):
         title = raw_title.strip()
         artist = raw_artist.strip()
 
-        # Hapus akhiran khas channel YouTube Music / YouTube (" - Topic", "VEVO", "Official")
         artist = re.sub(r"\s*-\s*Topic$", "", artist, flags=re.IGNORECASE).strip()
         artist = re.sub(r"(?:VEVO|Official)$", "", artist, flags=re.IGNORECASE).strip()
 
-        # Jika judul di YouTube/Browser berbentuk "Artis - Judul Lagu"
         if " - " in title:
             parts = [p.strip() for p in title.split(" - ", 1)]
             left_norm = cls._normalize_text(parts[0])
             artist_norm = cls._normalize_text(artist)
-            if (artist_norm and (left_norm in artist_norm or artist_norm in left_norm)) or not artist:
-                if not artist:
+            if (artist_norm and (left_norm in artist_norm or artist_norm in left_norm)) or artist.lower() in _UNKNOWN_ARTISTS:
+                if artist.lower() in _UNKNOWN_ARTISTS:
                     artist = parts[0]
                 title = parts[1]
 
         clean_title = cls._clean_metadata(title) or title
         clean_artist = cls._clean_metadata(artist) or artist
 
-        # Jika artis masih memuat judul lagu (mis. "Judul - Artis"), ambil bagian yang bukan judul
         if " - " in clean_artist:
             a_parts = [p.strip() for p in clean_artist.split(" - ", 1)]
             if cls._normalize_text(a_parts[0]) == cls._normalize_text(clean_title):
@@ -142,30 +308,56 @@ class MediaWorker(QObject):
 
         return clean_title.strip(), clean_artist.strip()
 
+    def _clear_media_state(self):
+        self.active_music_snapshot = None
+        if self.last_track != "":
+            self.last_track = ""
+            self.last_track_had_duration = False
+            self.last_thumb_bytes = b""
+            self.has_valid_thumb = False
+            self.lyrics_req_id += 1
+            self.art_req_id += 1
+            self.thumbnail_updated.emit(b"")
+        self.source_updated.emit("")
+        self.media_updated.emit("", "", False, False)
+        self.lyrics_updated.emit([])
+        self.timeline_synced.emit(
+            0.0, 0.0, datetime.datetime.now(datetime.timezone.utc).timestamp(), False
+        )
+
     async def _fetch_media(self):
         try:
             sessions = await MediaManager.request_async()
-            current = sessions.get_current_session()
-            if not current:
-                if self.last_track != "":
-                    self.last_track = ""
-                    self.last_thumb_bytes = b""
-                    self.has_valid_thumb = False
-                    self.lyrics_req_id += 1
-                    self.art_req_id += 1
-                    self.thumbnail_updated.emit(b"")
-                self.source_updated.emit("")
-                self.media_updated.emit("", "", False, False)
-                self.lyrics_updated.emit([])
-                self.timeline_synced.emit(
-                    0.0, 0.0, datetime.datetime.now(datetime.timezone.utc).timestamp(), False
-                )
+            current, info, active_app_ids = await self._pick_music_session(sessions)
+
+            # Jika SMTC browser tertimpa sementara oleh tab Instagram/video pendek,
+            # pertahankan tampilan lagu & timeline terakhir selama proses browsernya masih ada!
+            if not current or not info:
+                if self.active_music_snapshot:
+                    snap_app = self.active_music_snapshot.get("app_id", "")
+                    if snap_app and snap_app in active_app_ids:
+                        snap = self.active_music_snapshot
+                        self.source_updated.emit(snap_app)
+                        self.timeline_synced.emit(
+                            snap["base_pos"],
+                            snap["duration_sec"],
+                            snap["sync_ts"],
+                            snap["is_playing"],
+                        )
+                        self.media_updated.emit(
+                            snap["title"],
+                            snap["artist"],
+                            snap["is_playing"],
+                            True,
+                        )
+                        return
+
+                self._clear_media_state()
                 return
 
             app_id = (getattr(current, "source_app_user_model_id", "") or "").lower()
             self.source_updated.emit(app_id)
 
-            info = await current.try_get_media_properties_async()
             playback = current.get_playback_info()
             timeline = current.get_timeline_properties()
 
@@ -175,15 +367,7 @@ class MediaWorker(QObject):
             is_playing = playback.playback_status.value == 4
 
             if not raw_title:
-                if self.last_track != "":
-                    self.last_track = ""
-                    self.last_thumb_bytes = b""
-                    self.has_valid_thumb = False
-                    self.lyrics_req_id += 1
-                    self.art_req_id += 1
-                    self.thumbnail_updated.emit(b"")
-                self.media_updated.emit("", "", False, False)
-                self.lyrics_updated.emit([])
+                self._clear_media_state()
                 return
 
             clean_title, clean_artist = self._extract_clean_track_info(raw_title, raw_artist)
@@ -203,12 +387,32 @@ class MediaWorker(QObject):
             else:
                 sync_ts = now_utc.timestamp()
 
+            # Simpan snapshot lagu valid terakhir
+            self.active_music_snapshot = {
+                "app_id": app_id,
+                "title": clean_title,
+                "artist": clean_artist,
+                "base_pos": base_pos,
+                "duration_sec": duration_sec,
+                "sync_ts": sync_ts,
+                "is_playing": is_playing,
+            }
+
             self.timeline_synced.emit(base_pos, duration_sec, sync_ts, is_playing)
             self.media_updated.emit(clean_title, clean_artist, is_playing, True)
 
             norm_key = f"{self._normalize_text(clean_title)}|{self._normalize_text(clean_artist)}"
-            if norm_key != self.last_track:
+            is_new_track = norm_key != self.last_track
+            duration_just_arrived = (
+                not is_new_track
+                and not self.last_track_had_duration
+                and duration_sec > 5.0
+                and norm_key not in self.lyrics_cache
+            )
+
+            if is_new_track:
                 self.last_track = norm_key
+                self.last_track_had_duration = duration_sec > 5.0
                 self.last_thumb_bytes = b""
                 self.has_valid_thumb = False
                 self.thumb_retry_ticks = 8
@@ -240,7 +444,17 @@ class MediaWorker(QObject):
                             daemon=True,
                         ).start()
 
-            elif not self.has_valid_thumb and self.thumb_retry_ticks > 0:
+            elif duration_just_arrived:
+                self.last_track_had_duration = True
+                self.lyrics_req_id += 1
+                req_id = self.lyrics_req_id
+                threading.Thread(
+                    target=self._fetch_lyrics,
+                    args=(clean_title, clean_artist, album, duration_sec, norm_key, req_id),
+                    daemon=True,
+                ).start()
+
+            if not is_new_track and not self.has_valid_thumb and self.thumb_retry_ticks > 0:
                 self.thumb_retry_ticks -= 1
                 await self._fetch_thumbnail(info, norm_key)
 
@@ -363,20 +577,57 @@ class MediaWorker(QObject):
             return 0.0
         return len(ta & tb) / max(len(ta), len(tb))
 
+    @classmethod
+    def _artists_match(cls, user_artist_raw: str, item_artist_raw: str) -> tuple[bool, bool]:
+        """Memvalidasi kecocokan artis pada level nama utuh."""
+        u_clean = cls._clean_metadata(user_artist_raw)
+        i_clean = cls._clean_metadata(item_artist_raw)
+        u_norm = cls._normalize_text(u_clean)
+        i_norm = cls._normalize_text(i_clean)
+
+        if not u_norm or not i_norm:
+            return False, False
+
+        if u_norm == i_norm:
+            return True, True
+
+        u_parts = [cls._normalize_text(p) for p in re.split(r"[,&/xX×]", u_clean) if cls._normalize_text(p)]
+        i_parts = [cls._normalize_text(p) for p in re.split(r"[,&/xX×]", i_clean) if cls._normalize_text(p)]
+
+        if set(u_parts) & set(i_parts):
+            return False, True
+
+        for up in u_parts:
+            if len(up) < 4:
+                continue
+            for ip in i_parts:
+                if len(ip) < 4:
+                    continue
+                if re.search(rf"\b{re.escape(up)}\b", ip) or re.search(rf"\b{re.escape(ip)}\b", up):
+                    return False, True
+
+        if cls._token_overlap_ratio(u_norm, i_norm) >= 0.75:
+            return False, True
+
+        return False, False
+
     def _score_lrclib_item(
         self,
         item: dict,
         norm_title: str,
-        norm_artist: str,
-        primary_artist: str,
+        raw_artist: str,
         duration_sec: float,
     ) -> int:
+        """Menilai kecocokan record JSON dari LRCLIB (/api/get dan /api/search)."""
+        if item.get("instrumental") is True:
+            return -1
+
         synced = item.get("syncedLyrics")
-        if not synced:
+        if not synced or not isinstance(synced, str):
             return -1
 
         item_title = self._normalize_text(self._clean_metadata(item.get("trackName", "")))
-        item_artist = self._normalize_text(self._clean_metadata(item.get("artistName", "")))
+        item_artist_raw = item.get("artistName", "")
         item_dur = float(item.get("duration") or 0.0)
 
         if not item_title or not norm_title:
@@ -384,98 +635,90 @@ class MediaWorker(QObject):
 
         title_exact = item_title == norm_title
         title_overlap = self._token_overlap_ratio(norm_title, item_title)
-        if not title_exact and title_overlap < 0.75:
+        if not title_exact and title_overlap < 0.80:
             return -1
 
-        artist_exact = bool(norm_artist and (norm_artist == item_artist))
-        primary_match = bool(
-            primary_artist
-            and item_artist
-            and (
-                primary_artist == item_artist
-                or (len(primary_artist) >= 3 and (primary_artist in item_artist or item_artist in primary_artist))
-                or self._token_overlap_ratio(primary_artist, item_artist) >= 0.6
-            )
-        )
-        if norm_artist and not (artist_exact or primary_match):
+        artist_exact, artist_member_match = self._artists_match(raw_artist, item_artist_raw)
+        if not (artist_exact or artist_member_match):
             return -1
 
         dur_diff = abs(item_dur - duration_sec) if (duration_sec > 5 and item_dur > 5) else 0.0
-        if duration_sec > 5 and item_dur > 5 and dur_diff > 5.0:
+        max_allowed_diff = 18.0 if (title_exact and (artist_exact or artist_member_match)) else 8.0
+        if duration_sec > 5 and item_dur > 5 and dur_diff > max_allowed_diff:
             return -1
 
         score = 0
         if title_exact:
-            score += 60
+            score += 65
         else:
-            score += int(40 * title_overlap)
+            score += int(42 * title_overlap)
 
         if artist_exact:
-            score += 55
-        elif primary_match:
-            score += 40
+            score += 60
+        elif artist_member_match:
+            score += 48
 
         if duration_sec > 5 and item_dur > 5:
-            if dur_diff <= 1.5:
+            if dur_diff <= 2.0:
                 score += 40
-            elif dur_diff <= 3.0:
-                score += 25
+            elif dur_diff <= 5.0:
+                score += 28
+            elif dur_diff <= 10.0:
+                score += 18
             else:
-                score += 10
+                score += 8
 
         return score
 
     def _fetch_lyrics(self, title: str, artist: str, album: str, duration_sec: float, norm_key: str, req_id: int):
-        headers = {"User-Agent": "DynamicIslandWidget/8.8 (https://lrclib.net)"}
+        headers = {"User-Agent": "DynamicIslandWidget v1.0 (https://github.com/abdigirsang/dynamic-island)"}
         clean_title = self._clean_metadata(title) or title.strip()
         clean_artist = self._clean_metadata(artist) or artist.strip()
         primary_raw = re.split(r"[,&/xX×]", clean_artist)[0].strip()
-
         norm_title = self._normalize_text(clean_title)
-        norm_artist = self._normalize_text(clean_artist)
-        norm_primary = self._normalize_text(primary_raw)
 
-        if clean_title and primary_raw:
-            try:
-                params = {
-                    "track_name": clean_title,
-                    "artist_name": primary_raw,
-                }
-                if album:
-                    params["album_name"] = self._clean_metadata(album) or album
-                if duration_sec > 5:
-                    params["duration"] = int(round(duration_sec))
+        if not clean_title or not primary_raw:
+            self.lyrics_updated.emit([])
+            return
 
-                res = requests.get(
-                    "https://lrclib.net/api/get",
-                    params=params,
-                    headers=headers,
-                    timeout=5,
-                )
-                if req_id != self.lyrics_req_id:
-                    return
-                if res.status_code == 200:
-                    data = res.json()
-                    sc = self._score_lrclib_item(data, norm_title, norm_artist, norm_primary, duration_sec)
-                    if sc >= 85:
-                        parsed = self._parse_lrc(data["syncedLyrics"])
-                        if parsed and req_id == self.lyrics_req_id:
-                            self.lyrics_cache[norm_key] = parsed
-                            self.lyrics_updated.emit(parsed)
-                            return
-            except Exception:
-                pass
+        # 1. GET /api/get (Exact match +-2 detik sesuai dokumentasi LRCLIB)
+        try:
+            params = {
+                "track_name": clean_title,
+                "artist_name": primary_raw,
+            }
+            if album:
+                params["album_name"] = self._clean_metadata(album) or album
+            if 1 <= int(round(duration_sec)) <= 3600:
+                params["duration"] = int(round(duration_sec))
 
+            res = requests.get(
+                "https://lrclib.net/api/get",
+                params=params,
+                headers=headers,
+                timeout=5,
+            )
+            if req_id != self.lyrics_req_id:
+                return
+            if res.status_code == 200:
+                data = res.json()
+                sc = self._score_lrclib_item(data, norm_title, clean_artist, duration_sec)
+                if sc >= 100:
+                    parsed = self._parse_lrc(data["syncedLyrics"])
+                    if parsed and req_id == self.lyrics_req_id:
+                        self.lyrics_cache[norm_key] = parsed
+                        self.lyrics_updated.emit(parsed)
+                        return
+        except Exception:
+            pass
+
+        # 2. GET /api/search menggunakan parameter terstruktur
         candidates = []
-        search_queries = []
-        if clean_title and primary_raw:
-            search_queries.append({"track_name": clean_title, "artist_name": primary_raw})
-        if clean_title and clean_artist and clean_artist.lower() != primary_raw.lower():
-            search_queries.append({"track_name": clean_title, "artist_name": clean_artist})
-        if clean_title and primary_raw:
-            search_queries.append({"q": f"{clean_title} {primary_raw}".strip()})
-        elif clean_title:
-            search_queries.append({"q": clean_title})
+        search_queries = [
+            {"track_name": clean_title, "artist_name": primary_raw},
+        ]
+        if clean_artist.lower() != primary_raw.lower():
+            search_queries.insert(0, {"track_name": clean_title, "artist_name": clean_artist})
 
         for q_params in search_queries:
             if req_id != self.lyrics_req_id:
@@ -491,10 +734,8 @@ class MediaWorker(QObject):
                     items = s_res.json()
                     if isinstance(items, list):
                         for item in items:
-                            sc = self._score_lrclib_item(
-                                item, norm_title, norm_artist, norm_primary, duration_sec
-                            )
-                            if sc >= 85:
+                            sc = self._score_lrclib_item(item, norm_title, clean_artist, duration_sec)
+                            if sc >= 100:
                                 candidates.append((sc, item["syncedLyrics"]))
                 if candidates:
                     break
@@ -506,8 +747,7 @@ class MediaWorker(QObject):
 
         if candidates:
             candidates.sort(key=lambda x: x[0], reverse=True)
-            best_lrc = candidates[0][1]
-            parsed = self._parse_lrc(best_lrc)
+            parsed = self._parse_lrc(candidates[0][1])
             if parsed:
                 self.lyrics_cache[norm_key] = parsed
                 self.lyrics_updated.emit(parsed)

@@ -1,5 +1,7 @@
+import ctypes
 import datetime
 import os
+import sys
 from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (
@@ -85,6 +87,28 @@ class DynamicIsland(QWidget):
 
         QApplication.instance().applicationStateChanged.connect(self._on_app_state_changed)
 
+    def _force_win32_topmost(self):
+        """Mengunci jendela di lapisan HWND_TOPMOST Windows tanpa mencuri fokus aplikasi lain."""
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+            HWND_TOPMOST = -1
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            SWP_NOOWNERZORDER = 0x0200
+            flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            ctypes.windll.user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._force_win32_topmost()
+
     def _compute_target_x(self, width: int) -> int:
         screen = QApplication.primaryScreen().geometry()
         pos = self.settings.get("position", "center")
@@ -95,12 +119,12 @@ class DynamicIsland(QWidget):
         return screen.x() + (screen.width() - width) // 2
 
     def _on_app_state_changed(self, state):
-        if (
-            state != Qt.ApplicationState.ApplicationActive
-            and not self.is_dragging_out
-            and self.settings.get("auto_collapse", True)
-        ):
-            self.collapse_island()
+        if state != Qt.ApplicationState.ApplicationActive:
+            if not self.is_dragging_out and self.settings.get("auto_collapse", True):
+                self.collapse_island()
+            # Segera angkat kembali Z-order ke paling depan setelah aplikasi lain mengambil fokus
+            QTimer.singleShot(40, self._force_win32_topmost)
+            QTimer.singleShot(250, self._force_win32_topmost)
 
     def _setup_window(self):
         self.setWindowFlags(
@@ -111,6 +135,7 @@ class DynamicIsland(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -617,6 +642,7 @@ class DynamicIsland(QWidget):
             self._sync_pill_content(force_resize=True)
 
     def _refresh_clock_text(self):
+        self._force_win32_topmost()
         if self.is_peeking or self.is_edge_hidden:
             return
         is_perm_clock = (
@@ -666,6 +692,7 @@ class DynamicIsland(QWidget):
         self.pill_label.setText(short_msg)
         self.pill_label.setStyleSheet("color: #ffffff; font-weight: 600;")
         self.pill_label.setVisible(True)
+        self._force_win32_topmost()
         self.update()
 
         fm = QFontMetrics(alert_font)
@@ -848,9 +875,9 @@ class DynamicIsland(QWidget):
 
         user_offset = float(self.settings.get("lyric_offset_sec", 0.0))
         platform_offset = (
-            0.85
+            0.65
             if ("applemusic" in self.media_source_app or "apple.music" in self.media_source_app)
-            else 0.42
+            else 0.15
         )
         lyric_lookup_sec = current_sec + user_offset + platform_offset
 
@@ -904,6 +931,7 @@ class DynamicIsland(QWidget):
         self._sync_pill_content()
         if self.stack.currentIndex() == 0:
             self._sync_media_tab_immediately()
+        self._force_win32_topmost()
         self.activateWindow()
         self.update()
 
