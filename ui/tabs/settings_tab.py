@@ -179,7 +179,7 @@ class SettingsTab(QScrollArea):
     def __init__(self, settings: dict, parent=None):
         super().__init__(parent)
         self.settings = settings
-        self._lyric_offset_vals = [0.0, 0.3, 0.6, 1.0]
+        self._lyric_offset_vals = [-0.6, -0.3, 0.0, 0.3, 0.6]
         self._setup_ui()
 
     def _setup_ui(self):
@@ -357,14 +357,14 @@ class SettingsTab(QScrollArea):
         off_ly.setContentsMargins(11, 8, 11, 9)
         off_ly.setSpacing(6)
 
-        lbl_le_title = QLabel("Percepat Munculnya Lirik")
+        lbl_le_title = QLabel("Sinkronisasi Waktu Lirik")
         lbl_le_title.setStyleSheet("color: #ffffff; font-size: 11.5px; font-weight: 600; border: none; background: transparent;")
-        lbl_le_sub = QLabel("Berguna jika lirik terasa sedikit tertinggal dari audio")
+        lbl_le_sub = QLabel("Geser minus jika lirik terlalu cepat, atau plus jika tertinggal")
         lbl_le_sub.setStyleSheet("color: rgba(255, 255, 255, 140); font-size: 9.5px; border: none; background: transparent;")
         off_ly.addWidget(lbl_le_title)
         off_ly.addWidget(lbl_le_sub)
 
-        self.lyric_offset_bar = AnimatedTabBar(["Off", "0.3 dtk", "0.6 dtk", "1.0 dtk"])
+        self.lyric_offset_bar = AnimatedTabBar(["-0.6s", "-0.3s", "Normal", "+0.3s", "+0.6s"])
         saved_off = float(self.settings.get("lyric_offset_sec", 0.0))
         init_off_idx = min(
             range(len(self._lyric_offset_vals)),
