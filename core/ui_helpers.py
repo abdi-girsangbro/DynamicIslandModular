@@ -270,6 +270,41 @@ def create_vector_icon(kind: str, color: str = "#ffffff", size: int = 20) -> QIc
         p2.lineTo(8.0, 8.2)
         p2.lineTo(11.8, 11.8)
         p.drawPath(p2)
+        
+    elif kind == "shuffle":
+        pen = QPen(QColor(color), 1.55)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Garis silang atas-ke-bawah & bawah-ke-atas
+        p1 = QPainterPath()
+        p1.moveTo(2.4, 4.8)
+        p1.lineTo(5.6, 4.8)
+        p1.lineTo(10.4, 11.2)
+        p1.lineTo(13.4, 11.2)
+        p.drawPath(p1)
+
+        p2 = QPainterPath()
+        p2.moveTo(2.4, 11.2)
+        p2.lineTo(5.6, 11.2)
+        p2.lineTo(10.4, 4.8)
+        p2.lineTo(13.4, 4.8)
+        p.drawPath(p2)
+
+        # Ujung panah kanan atas & bawah
+        a1 = QPainterPath()
+        a1.moveTo(11.6, 3.2)
+        a1.lineTo(13.6, 4.8)
+        a1.lineTo(11.6, 6.4)
+        p.drawPath(a1)
+
+        a2 = QPainterPath()
+        a2.moveTo(11.6, 9.6)
+        a2.lineTo(13.6, 11.2)
+        a2.lineTo(11.6, 12.8)
+        p.drawPath(a2)
 
     p.end()
     return QIcon(px)
