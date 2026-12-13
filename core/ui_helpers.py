@@ -221,29 +221,46 @@ def create_vector_icon(kind: str, color: str = "#ffffff", size: int = 20) -> QIc
         p.drawLine(10, 10, 12, 12)
 
     elif kind == "snip":
-        pen = QPen(c, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        # Ikon kamera minimalis (bodi rounded + tonjolan viewfinder atas + lensa bulat)
+        pen = QPen(QColor(color), 1.55)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(4, 7, 4, 4)
-        p.drawLine(4, 4, 7, 4)
-        p.drawLine(13, 4, 16, 4)
-        p.drawLine(16, 4, 16, 7)
-        p.drawLine(4, 13, 4, 16)
-        p.drawLine(4, 16, 7, 16)
-        p.drawLine(16, 13, 16, 16)
-        p.drawLine(13, 16, 16, 16)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(c))
-        p.drawEllipse(QRectF(8.0, 8.0, 4.0, 4.0))
+
+        # Bodi kamera utama
+        p.drawRoundedRect(QRectF(2.2, 5.2, 11.6, 8.2), 2.2, 2.2)
+        # Tonjolan viewfinder di atas
+        vf = QPainterPath()
+        vf.moveTo(5.3, 5.2)
+        vf.lineTo(6.2, 3.3)
+        vf.lineTo(9.8, 3.3)
+        vf.lineTo(10.7, 5.2)
+        p.drawPath(vf)
+        # Lensa di tengah
+        p.drawEllipse(QRectF(5.9, 7.2, 4.2, 4.2))
 
     elif kind == "hide_up":
-        pen = QPen(c, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        # Ikon double chevron ke atas (simbol dock/sembunyikan ke tepi atas yang tegas)
+        pen = QPen(QColor(color), 1.75)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(4, 4, 16, 4)
-        p.drawLine(6, 12, 10, 8)
-        p.drawLine(10, 8, 14, 12)
-        p.drawLine(10, 8, 10, 16)
+
+        # Chevron atas
+        p1 = QPainterPath()
+        p1.moveTo(4.2, 7.2)
+        p1.lineTo(8.0, 3.6)
+        p1.lineTo(11.8, 7.2)
+        p.drawPath(p1)
+
+        # Chevron bawah
+        p2 = QPainterPath()
+        p2.moveTo(4.2, 11.8)
+        p2.lineTo(8.0, 8.2)
+        p2.lineTo(11.8, 11.8)
+        p.drawPath(p2)
 
     p.end()
     return QIcon(px)
